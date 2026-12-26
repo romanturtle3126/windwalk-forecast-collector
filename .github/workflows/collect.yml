@@ -1,0 +1,37 @@
+# Runs the forecast collector every 2 hours on GitHub's free computers, then saves the new data
+# into this (private) repository. Notices wait on Environment Canada's server for a day,
+# so a late or skipped run loses nothing as long as the gap stays under 24 hours.
+name: Collect forecasts
+
+on:
+  schedule:
+    - cron: '23 */2 * * *'   # 23 minutes past every second hour, UTC (avoids the busy top of the hour)
+  workflow_dispatch:          # adds a "Run workflow" button for running it by hand
+
+permissions:
+  contents: write             # needed to save the data back into the repository
+
+concurrency:
+  group: collect
+  cancel-in-progress: false   # never run two collectors at once
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python collect.py
+      - run: python report.py
+      - name: Save the new data
+        run: |
+          git config user.name "forecast-collector"
+          git config user.email "forecast-collector@users.noreply.github.com"
+          git add data reports
+          git commit -q -m "Collected $(date -u +%Y-%m-%dT%H:%MZ)" || exit 0
+          for i in 1 2 3; do git pull -q --rebase && git push -q && break; sleep 15; done
