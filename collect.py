@@ -83,8 +83,15 @@ def iso(t):
 def drain_queues(log):
     """Read every waiting notice; return the download links we want. Unwanted notices are dropped."""
     wanted = []
-    conn = amqp.Connection(BROKER, userid='anonymous', password='anonymous', ssl=True, connect_timeout=30)
-    conn.connect()
+    for attempt in range(3):  # the notice service occasionally times out; try again before giving up
+        conn = amqp.Connection(BROKER, userid='anonymous', password='anonymous', ssl=True, connect_timeout=30)
+        try:
+            conn.connect()
+            break
+        except (socket.timeout, OSError):
+            if attempt == 2:
+                raise
+            time.sleep(30)
     try:
         for name, keys in queue_plan():
             ch = conn.channel()
