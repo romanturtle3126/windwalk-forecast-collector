@@ -9,3 +9,4 @@ started_utc,finished_utc,notices,queues,forecast_files,obs_files,failed,still_pe
 2026-12-29T12:48:27Z,2026-12-29T13:15:01Z,38965,hrdps0:4111 hrdps1:8500 hrdps2:8820 hrdps3:8912 hrdps4:8019 obs:603,352,18,0,0,12-29 00Z 12-29 06Z,
 2026-12-29T18:17:18Z,2026-12-29T18:36:25Z,21717,hrdps0:4113 hrdps1:4345 hrdps2:4425 hrdps3:4472 hrdps4:4023 obs:339,196,12,0,0,12-29 12Z,
 2026-12-29T22:58:55Z,2026-12-29T23:16:29Z,21669,hrdps0:4113 hrdps1:4345 hrdps2:4427 hrdps3:4470 hrdps4:4023 prognos:0 obs:291 filled:576,746,34,0,0,12-29 18Z app 12-27 00Z app 12-27 06Z app 12-27 12Z app 12-27 18Z app 12-28 00Z app 12-28 06Z app 12-28 12Z app 12-28 18Z app 12-29 00Z app 12-29 06Z app 12-29 12Z,
+2026-12-29T23:47:55Z,2026-12-29T23:48:59Z,51,hrdps0:0 hrdps1:0 hrdps2:0 hrdps3:0 hrdps4:0 prognos:0 obs:51 filled:0,0,2,0,0,,
