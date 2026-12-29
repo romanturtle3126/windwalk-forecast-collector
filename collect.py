@@ -9,13 +9,18 @@ What it does, each time it runs:
      Billy Bishop airport (CYTZ) and Toronto City (CXTO).
   3. Downloads each file once, reads the values at two points (downtown and the airport),
      deletes the file, and appends the numbers to CSV files in data/.
-  4. Writes one line per run to data/collector_log.csv, so a missed run is easy to spot.
+  4. Does the same for PROGNOS, the forecast the app itself shows (Environment Canada's regional forecast, corrected
+     with the airport's own history): wind speed and direction at CYTZ for forecast hours 0 to 24.
+  5. Looks back three days for PROGNOS files and CYTZ measurements that were missed because a run came too late,
+     and downloads just those by name (Environment Canada keeps them about 30 days).
+  6. Writes one line per run to data/collector_log.csv, so a missed run is easy to spot.
 
 Run it by hand with:   python collect.py
 Nothing here needs a key or an account.
 """
 import csv
 import datetime as dt
+import gzip
 import json
 import os
 import re
@@ -54,6 +59,19 @@ VARIABLES = {
     'TMP_AGL-2m': ('temp_c', lambda v: v - 273.15),
 }
 HRDPS_FILE = re.compile(r'(\d{8})T(\d{2})Z_MSC_HRDPS_(' + '|'.join(VARIABLES) + r')_RLatLon0\.0225_PT(\d{3})H\.grib2$')
+# The app's own forecast. One small file per forecast hour holds every station in Canada; we keep CYTZ.
+PROGNOS_VARIABLES = {
+    # file name part: (our name, unit the file must use)
+    'LightGBM_WindSpeed_AGL-10m': ('wind_kmh', 'km/h'),
+    'WDLASSO2_WindDir_AGL-10m': ('dir_deg', None),
+}
+PROGNOS_LEADS = range(0, 25)
+PROGNOS_FILE = re.compile(r'(\d{8})T(\d{2})Z_MSC_RDPS-PROGNOS-(' + '|'.join(PROGNOS_VARIABLES) + r')_PT(\d{3})H\.json$')
+SERVER = 'https://dd.weather.gc.ca'
+# Repairing gaps: how far back to look, how old a file must be before we call it missed, and the most files per run.
+FILL_DAYS = 3
+FILL_AFTER = {'prognos': dt.timedelta(hours=8), 'obs': dt.timedelta(hours=3)}
+FILL_MAX_FILES = 700
 STATIONS = ('CYTZ', 'CXTO')
 SWOB_FILE = re.compile(r'(\d{4}-\d{2}-\d{2}-\d{4})-(' + '|'.join(STATIONS) + r')-AUTO(-[A-Z]{2}[A-Z])?-swob\.xml$')
 
@@ -67,6 +85,7 @@ def queue_plan():
     for i, leads in enumerate(LEAD_GROUPS):
         keys = [f'v02.post.*.WXO-DD.model_hrdps.continental.2.5km.*.{h:03d}' for h in leads]
         plan.append((f'{QUEUE_PREFIX}-hrdps{i}', keys))
+    plan.append((f'{QUEUE_PREFIX}-prognos', [f'v02.post.*.WXO-DD.model_rdps.stat-post-processing.*.{h:03d}' for h in PROGNOS_LEADS]))
     plan.append((f'{QUEUE_PREFIX}-obs', [f'v02.post.*.WXO-DD.observations.swob-ml.*.{s}' for s in STATIONS]))
     return plan
 
@@ -107,7 +126,7 @@ def drain_queues(log):
                 parts = body.split()
                 if len(parts) >= 3:  # v02 notice: "<time> <base url> <relative path>"
                     url = parts[1].rstrip('/') + '/' + parts[2].lstrip('/')
-                    if HRDPS_FILE.search(url) or SWOB_FILE.search(url):
+                    if HRDPS_FILE.search(url) or PROGNOS_FILE.search(url) or SWOB_FILE.search(url):
                         wanted.append(url)
                 ch.basic_ack(msg.delivery_tag)
 
@@ -165,6 +184,61 @@ def read_hrdps(url, received):
             finally:
                 ec.codes_release(g)
     return issued, rows
+
+
+def read_prognos(url, received):
+    m = PROGNOS_FILE.search(url)
+    day, run, var, lead = m.group(1), m.group(2), m.group(3), int(m.group(4))
+    issued = dt.datetime.strptime(day + run, '%Y%m%d%H').replace(tzinfo=dt.timezone.utc)
+    name, unit = PROGNOS_VARIABLES[var]
+    # Compressed, a file is about 70 KB instead of 2 MB.
+    req = urllib.request.Request(url, headers={'User-Agent': USER_AGENT, 'Accept-Encoding': 'gzip'})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        body = r.read()
+    if body[:2] == b'\x1f\x8b':
+        body = gzip.decompress(body)
+    here = [f['properties'] for f in json.loads(body)['features'] if f['properties'].get('ade_id') == 'CYTZ']
+    # They sometimes leave a station out. Save that as an empty value (never 0), so it is not fetched again.
+    value = here[0]['forecast_value'] if here else None
+    if here and unit and here[0].get('unit') != unit:
+        raise ValueError(f"unit is {here[0].get('unit')}, expected {unit}")
+    return issued, [{
+        'issued_utc': iso(issued), 'valid_utc': iso(issued + dt.timedelta(hours=lead)), 'lead_h': lead,
+        'point': 'airport', 'variable': name, 'value': '' if value is None else round(float(value), 2),
+        'grid_lat': '', 'grid_lon': '', 'received_utc': received,  # a station forecast, so there is no grid point
+    }]
+
+
+def missed_files(now):
+    """Links of PROGNOS files and CYTZ measurements from the last few days that we should have but don't."""
+    def saved(folder, prefix, key):
+        out = set()
+        for month in {f'{now - dt.timedelta(days=d):%Y-%m}' for d in range(FILL_DAYS + 2)}:
+            path = os.path.join(DATA, folder, f'{prefix}_{month}.csv')
+            if os.path.exists(path):
+                with open(path, newline='', encoding='utf-8') as f:
+                    out |= {key(r) for r in csv.DictReader(f)}
+        return out
+
+    links = []
+    hour = now.replace(minute=0, second=0)
+    have = saved('observations', 'obs', lambda r: (r['obs_utc'], r['station']))
+    for h in range(FILL_DAYS * 24):
+        t = hour - dt.timedelta(hours=h)
+        if now - t >= FILL_AFTER['obs'] and (iso(t), 'CYTZ') not in have:
+            links.append(f'{SERVER}/{t:%Y%m%d}/WXO-DD/observations/swob-ml/{t:%Y%m%d}/CYTZ/{t:%Y-%m-%d-%H%M}-CYTZ-AUTO-swob.xml')
+    have = saved('forecasts', 'prognos', lambda r: (r['issued_utc'], int(r['lead_h']), r['variable']))
+    run = hour.replace(hour=hour.hour // 6 * 6)
+    for k in range(FILL_DAYS * 4):
+        t = run - dt.timedelta(hours=6 * k)
+        if now - t < FILL_AFTER['prognos']:
+            continue
+        for lead in PROGNOS_LEADS:
+            for part, (name, _) in PROGNOS_VARIABLES.items():
+                if (iso(t), lead, name) not in have:
+                    links.append(f'{SERVER}/{t:%Y%m%d}/WXO-DD/model_rdps/stat-post-processing/{t:%H}/{lead:03d}/'
+                                 f'{t:%Y%m%dT%H}Z_MSC_RDPS-PROGNOS-{part}_PT{lead:03d}H.json')
+    return links[:FILL_MAX_FILES]
 
 
 SWOB_FIELDS = {
@@ -225,8 +299,16 @@ def main():
     unique = {}
     for url in pending:
         unique.setdefault(url.rsplit('/', 1)[-1], url)
+    nothing_reached = not unique
+    try:
+        missed = [u for u in missed_files(started) if u.rsplit('/', 1)[-1] not in unique]
+    except Exception as e:  # repairing is extra: never let it stop the normal collection
+        missed = []
+        log['error'] = log['error'] or f'looking for gaps: {type(e).__name__}: {e}'[:200]
+    unique.update((u.rsplit('/', 1)[-1], u) for u in missed)
+    filling, filled = set(missed), 0
     received = iso(now_utc())
-    fc_rows, obs_rows, retry, runs = [], [], [], set()
+    fc_rows, app_rows, obs_rows, retry, runs = [], [], [], [], set()
     for fname, url in sorted(unique.items()):
         try:
             if HRDPS_FILE.search(url):
@@ -234,10 +316,20 @@ def main():
                 fc_rows += rows
                 runs.add(issued.strftime('%m-%d %HZ'))
                 log['forecast_files'] += 1
+            elif PROGNOS_FILE.search(url):
+                issued, rows = read_prognos(url, received)
+                app_rows += rows
+                runs.add(issued.strftime('app %m-%d %HZ'))
+                log['forecast_files'] += 1
             else:
                 obs_rows.append(read_swob(url, received))
                 log['obs_files'] += 1
+            filled += url in filling
         except Exception as e:
+            if url in filling:  # looked for again next run anyway; a report the airport never made is not a failure
+                if not (isinstance(e, urllib.error.HTTPError) and e.code == 404):
+                    log['failed'] += 1
+                continue
             log['failed'] += 1
             # Files stay on the server for about a day; try again next run unless clearly gone.
             if not (isinstance(e, urllib.error.HTTPError) and e.code == 404):
@@ -247,6 +339,8 @@ def main():
     groups = {}
     for r in fc_rows:
         groups.setdefault((os.path.join(DATA, 'forecasts', f"hrdps_{r['issued_utc'][:7]}.csv"), 'fc'), []).append(r)
+    for r in app_rows:
+        groups.setdefault((os.path.join(DATA, 'forecasts', f"prognos_{r['issued_utc'][:7]}.csv"), 'fc'), []).append(r)
     for r in obs_rows:
         groups.setdefault((os.path.join(DATA, 'observations', f"obs_{(r['obs_utc'] or received)[:7]}.csv"), 'obs'), []).append(r)
     for (path, kind), rows in groups.items():
@@ -255,14 +349,14 @@ def main():
     json.dump(retry, open(PENDING, 'w'), indent=0)
     log['still_pending'] = len(retry)
     log['runs_touched'] = ' '.join(sorted(runs))
-    log['queues'] = ' '.join(log['queues'])
+    log['queues'] = ' '.join(log['queues'] + [f'filled:{filled}'])
     log['finished_utc'] = iso(now_utc())
     append(os.path.join(DATA, 'collector_log.csv'),
            ['started_utc', 'finished_utc', 'notices', 'queues', 'forecast_files', 'obs_files', 'failed',
             'still_pending', 'runs_touched', 'error'], [log])
     print(json.dumps(log, indent=1))
     # Fail loudly (GitHub e-mails the owner) only if nothing could be reached at all.
-    if log['error'].startswith('notice service') and not unique:
+    if log['error'].startswith('notice service') and nothing_reached:
         sys.exit(1)
 
 
