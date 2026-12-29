@@ -1,11 +1,12 @@
-# Runs the forecast collector every 2 hours on GitHub's free computers, then saves the new data
-# into this (private) repository. Notices wait on Environment Canada's server for a day,
+# Runs the forecast collector on GitHub's free computers, then saves the new data into this (public)
+# repository. GitHub often starts scheduled runs late or skips them, so it is asked every hour: a run with
+# nothing new to read takes about a minute. Notices wait on Environment Canada's server for a day,
 # so a late or skipped run loses nothing as long as the gap stays under 24 hours.
 name: Collect forecasts
 
 on:
   schedule:
-    - cron: '23 */2 * * *'   # 23 minutes past every second hour, UTC (avoids the busy top of the hour)
+    - cron: '23 * * * *'     # 23 minutes past every hour, UTC (avoids the busy top of the hour)
   workflow_dispatch:          # adds a "Run workflow" button for running it by hand
 
 permissions:
@@ -18,7 +19,7 @@ concurrency:
 jobs:
   collect:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 120      # catch-up runs after a long gap can take more than 30 minutes
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7

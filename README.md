@@ -43,5 +43,6 @@ python -m venv .venv
 
 ## Running it on a schedule
 
-`.github/workflows/collect.yml` runs it every 2 hours on GitHub's free computers (GitHub Actions) and saves
+`.github/workflows/collect.yml` is asked to run every hour on GitHub's free computers (GitHub Actions; GitHub often starts
+scheduled runs late or skips some) and saves
 the data back into this repository. It needs no keys: Environment Canada's service is anonymous.
