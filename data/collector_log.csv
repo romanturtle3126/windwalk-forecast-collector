@@ -5,3 +5,4 @@ started_utc,finished_utc,notices,queues,forecast_files,obs_files,failed,still_pe
 2026-12-27T01:41:26Z,2026-12-27T01:42:17Z,75,hrdps0:0 hrdps1:0 hrdps2:0 hrdps3:0 hrdps4:0 obs:75,0,2,0,0,,
 2026-12-27T08:59:41Z,2026-12-27T09:15:39Z,22827,hrdps0:4907 hrdps1:4519 hrdps2:4435 hrdps3:4480 hrdps4:4034 obs:452,200,14,0,0,12-27 00Z 12-27 06Z,
 2026-12-27T17:00:22Z,2026-12-27T17:27:26Z,42259,hrdps0:7428 hrdps1:8520 hrdps2:8840 hrdps3:8934 hrdps4:8037 obs:500,388,17,0,0,12-27 06Z 12-27 12Z,
+2026-12-29T03:03:23Z,2026-12-29T03:19:44Z,26258,hrdps0:8224 hrdps1:4539 hrdps2:4457 hrdps3:4500 hrdps4:4052 obs:486,236,16,0,0,12-28 18Z 12-29 00Z,
