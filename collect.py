@@ -79,10 +79,11 @@ FILL_DAYS = 3
 FILL_AFTER = {'prognos': dt.timedelta(hours=8), 'obs': dt.timedelta(hours=3)}
 FILL_MAX_FILES = 700
 STATIONS = ('CYTZ', 'CXTO', 'CYHC', 'CYVR')
-FILL_STATIONS = ('CYTZ', 'CYHC', 'CYVR')
+# Word in the station's file names: AUTO = automatic station, MAN = observers on duty (Vancouver airport).
+FILL_STATIONS = {'CYTZ': 'AUTO', 'CYHC': 'AUTO', 'CYVR': 'MAN'}
 # A station we have nothing from yet: fetch what Environment Canada still has (about 30 days), once.
 FIRST_FILL_DAYS = 29
-SWOB_FILE = re.compile(r'(\d{4}-\d{2}-\d{2}-\d{4})-(' + '|'.join(STATIONS) + r')-AUTO(-[A-Z]{2}[A-Z])?-swob\.xml$')
+SWOB_FILE = re.compile(r'(\d{4}-\d{2}-\d{2}-\d{4})-(' + '|'.join(STATIONS) + r')-(?:AUTO|(?<=CYVR-)MAN)(-[A-Z]{2}[A-Z])?-swob\.xml$')
 
 # Forecast hours are split over several queues because one queue holds at most 10,000 notices
 # and every forecast hour folder announces about 400 files per run.
@@ -237,12 +238,12 @@ def missed_files(now):
     hour = now.replace(minute=0, second=0)
     have = saved('observations', 'obs', lambda r: (r['obs_utc'], r['station']), FIRST_FILL_DAYS)
     known = {station for _, station in have}
-    for s in FILL_STATIONS:
+    for s, kind in FILL_STATIONS.items():
         for h in range((FILL_DAYS if s in known else FIRST_FILL_DAYS) * 24):
             t = hour - dt.timedelta(hours=h)
             if now - t >= FILL_AFTER['obs'] and (iso(t), s) not in have:
                 (links if s in known else first).append(
-                    f'{SERVER}/{t:%Y%m%d}/WXO-DD/observations/swob-ml/{t:%Y%m%d}/{s}/{t:%Y-%m-%d-%H%M}-{s}-AUTO-swob.xml')
+                    f'{SERVER}/{t:%Y%m%d}/WXO-DD/observations/swob-ml/{t:%Y%m%d}/{s}/{t:%Y-%m-%d-%H%M}-{s}-{kind}-swob.xml')
     have = saved('forecasts', 'prognos', lambda r: (r['issued_utc'], int(r['lead_h']), r['variable']), FILL_DAYS)
     run = hour.replace(hour=hour.hour // 6 * 6)
     for k in range(FILL_DAYS * 4):
