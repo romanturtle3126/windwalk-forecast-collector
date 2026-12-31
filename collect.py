@@ -1,4 +1,4 @@
-"""Collect Environment Canada HRDPS forecasts and live airport observations for downtown Toronto.
+"""Collect Environment Canada HRDPS forecasts and live airport observations for downtown Toronto and Vancouver.
 
 What it does, each time it runs:
   1. Connects to Environment Canada's notification service (AMQPS, as their usage policy requires
@@ -6,13 +6,14 @@ What it does, each time it runs:
      The notices wait in named queues on their server for up to a day between runs.
   2. Keeps only the files we need: HRDPS 10 m wind speed, 10 m wind direction, 10 m gust and
      2 m temperature for every forecast hour (0 to 48), and hourly observations from
-     Billy Bishop airport (CYTZ) and Toronto City (CXTO).
-  3. Downloads each file once, reads the values at two points (downtown and the airport),
+     Billy Bishop airport (CYTZ), Toronto City (CXTO), Vancouver Harbour (CYHC) and Vancouver airport (CYVR).
+  3. Downloads each file once, reads the values at our points (POINTS below),
      deletes the file, and appends the numbers to CSV files in data/.
   4. Does the same for PROGNOS, the forecast the app itself shows (Environment Canada's regional forecast, corrected
-     with the airport's own history): wind speed and direction at CYTZ for forecast hours 0 to 24.
-  5. Looks back three days for PROGNOS files and CYTZ measurements that were missed because a run came too late,
-     and downloads just those by name (Environment Canada keeps them about 30 days).
+     with the airport's own history): wind speed and direction at CYTZ and CYVR for forecast hours 0 to 24.
+  5. Looks back three days for PROGNOS files and airport measurements that were missed because a run came too late,
+     and downloads just those by name (Environment Canada keeps them about 30 days). The first time a station
+     is collected, it looks back as far as those 30 days allow.
   6. Writes one line per run to data/collector_log.csv, so a missed run is easy to spot.
 
 Run it by hand with:   python collect.py
@@ -50,6 +51,9 @@ POINTS = {
     # The airport point is the one the app uses: the street estimate is a share of open airport wind.
     'airport': (43.6275, -79.3962),   # Billy Bishop Toronto City Airport (CYTZ)
     'downtown': (43.6465, -79.3830),  # Front St and Bay St, the centre of the mapped area
+    # Vancouver, from 31 Dec 2026. 'airport' and 'downtown' above keep meaning Toronto.
+    'vancouver_harbour': (49.2869, -123.1060),  # Vancouver Harbour station (CYHC), on the water beside downtown
+    'vancouver_airport': (49.1947, -123.1840),  # Vancouver International Airport (CYVR)
 }
 VARIABLES = {
     # file name part: (our name, convert from file units)
@@ -59,7 +63,9 @@ VARIABLES = {
     'TMP_AGL-2m': ('temp_c', lambda v: v - 273.15),
 }
 HRDPS_FILE = re.compile(r'(\d{8})T(\d{2})Z_MSC_HRDPS_(' + '|'.join(VARIABLES) + r')_RLatLon0\.0225_PT(\d{3})H\.grib2$')
-# The app's own forecast. One small file per forecast hour holds every station in Canada; we keep CYTZ.
+# The app's own forecast. One small file per forecast hour holds every station in Canada; we keep these.
+# Vancouver Harbour (CYHC) has no PROGNOS forecast (checked 30 Dec 2026).
+PROGNOS_STATIONS = {'CYTZ': 'airport', 'CYVR': 'vancouver_airport'}
 PROGNOS_VARIABLES = {
     # file name part: (our name, unit the file must use)
     'LightGBM_WindSpeed_AGL-10m': ('wind_kmh', 'km/h'),
@@ -72,7 +78,10 @@ SERVER = 'https://dd.weather.gc.ca'
 FILL_DAYS = 3
 FILL_AFTER = {'prognos': dt.timedelta(hours=8), 'obs': dt.timedelta(hours=3)}
 FILL_MAX_FILES = 700
-STATIONS = ('CYTZ', 'CXTO')
+STATIONS = ('CYTZ', 'CXTO', 'CYHC', 'CYVR')
+FILL_STATIONS = ('CYTZ', 'CYHC', 'CYVR')
+# A station we have nothing from yet: fetch what Environment Canada still has (about 30 days), once.
+FIRST_FILL_DAYS = 29
 SWOB_FILE = re.compile(r'(\d{4}-\d{2}-\d{2}-\d{4})-(' + '|'.join(STATIONS) + r')-AUTO(-[A-Z]{2}[A-Z])?-swob\.xml$')
 
 # Forecast hours are split over several queues because one queue holds at most 10,000 notices
@@ -197,37 +206,44 @@ def read_prognos(url, received):
         body = r.read()
     if body[:2] == b'\x1f\x8b':
         body = gzip.decompress(body)
-    here = [f['properties'] for f in json.loads(body)['features'] if f['properties'].get('ade_id') == 'CYTZ']
-    # They sometimes leave a station out. Save that as an empty value (never 0), so it is not fetched again.
-    value = here[0]['forecast_value'] if here else None
-    if here and unit and here[0].get('unit') != unit:
-        raise ValueError(f"unit is {here[0].get('unit')}, expected {unit}")
-    return issued, [{
-        'issued_utc': iso(issued), 'valid_utc': iso(issued + dt.timedelta(hours=lead)), 'lead_h': lead,
-        'point': 'airport', 'variable': name, 'value': '' if value is None else round(float(value), 2),
-        'grid_lat': '', 'grid_lon': '', 'received_utc': received,  # a station forecast, so there is no grid point
-    }]
+    found = {f['properties'].get('ade_id'): f['properties'] for f in json.loads(body)['features']}
+    rows = []
+    for station, point in PROGNOS_STATIONS.items():
+        here = found.get(station)
+        # They sometimes leave a station out. Save that as an empty value (never 0), so it is not fetched again.
+        value = here['forecast_value'] if here else None
+        if here and unit and here.get('unit') != unit:
+            raise ValueError(f"unit is {here.get('unit')}, expected {unit}")
+        rows.append({
+            'issued_utc': iso(issued), 'valid_utc': iso(issued + dt.timedelta(hours=lead)), 'lead_h': lead,
+            'point': point, 'variable': name, 'value': '' if value is None else round(float(value), 2),
+            'grid_lat': '', 'grid_lon': '', 'received_utc': received,  # a station forecast, so there is no grid point
+        })
+    return issued, rows
 
 
 def missed_files(now):
-    """Links of PROGNOS files and CYTZ measurements from the last few days that we should have but don't."""
-    def saved(folder, prefix, key):
+    """Links of PROGNOS files and airport measurements from the last few days that we should have but don't."""
+    def saved(folder, prefix, key, days):
         out = set()
-        for month in {f'{now - dt.timedelta(days=d):%Y-%m}' for d in range(FILL_DAYS + 2)}:
+        for month in {f'{now - dt.timedelta(days=d):%Y-%m}' for d in range(days + 2)}:
             path = os.path.join(DATA, folder, f'{prefix}_{month}.csv')
             if os.path.exists(path):
                 with open(path, newline='', encoding='utf-8') as f:
                     out |= {key(r) for r in csv.DictReader(f)}
         return out
 
-    links = []
+    links, first = [], []
     hour = now.replace(minute=0, second=0)
-    have = saved('observations', 'obs', lambda r: (r['obs_utc'], r['station']))
-    for h in range(FILL_DAYS * 24):
-        t = hour - dt.timedelta(hours=h)
-        if now - t >= FILL_AFTER['obs'] and (iso(t), 'CYTZ') not in have:
-            links.append(f'{SERVER}/{t:%Y%m%d}/WXO-DD/observations/swob-ml/{t:%Y%m%d}/CYTZ/{t:%Y-%m-%d-%H%M}-CYTZ-AUTO-swob.xml')
-    have = saved('forecasts', 'prognos', lambda r: (r['issued_utc'], int(r['lead_h']), r['variable']))
+    have = saved('observations', 'obs', lambda r: (r['obs_utc'], r['station']), FIRST_FILL_DAYS)
+    known = {station for _, station in have}
+    for s in FILL_STATIONS:
+        for h in range((FILL_DAYS if s in known else FIRST_FILL_DAYS) * 24):
+            t = hour - dt.timedelta(hours=h)
+            if now - t >= FILL_AFTER['obs'] and (iso(t), s) not in have:
+                (links if s in known else first).append(
+                    f'{SERVER}/{t:%Y%m%d}/WXO-DD/observations/swob-ml/{t:%Y%m%d}/{s}/{t:%Y-%m-%d-%H%M}-{s}-AUTO-swob.xml')
+    have = saved('forecasts', 'prognos', lambda r: (r['issued_utc'], int(r['lead_h']), r['variable']), FILL_DAYS)
     run = hour.replace(hour=hour.hour // 6 * 6)
     for k in range(FILL_DAYS * 4):
         t = run - dt.timedelta(hours=6 * k)
@@ -238,7 +254,7 @@ def missed_files(now):
                 if (iso(t), lead, name) not in have:
                     links.append(f'{SERVER}/{t:%Y%m%d}/WXO-DD/model_rdps/stat-post-processing/{t:%H}/{lead:03d}/'
                                  f'{t:%Y%m%dT%H}Z_MSC_RDPS-PROGNOS-{part}_PT{lead:03d}H.json')
-    return links[:FILL_MAX_FILES]
+    return links[:FILL_MAX_FILES] + first  # the first look back happens only once, so it is not cut short
 
 
 SWOB_FIELDS = {
