@@ -1,0 +1,5 @@
+obs_utc,station,temp_c,wind_kmh_2min,dir_deg_2min,wind_kmh_10min,dir_deg_10min,gust_kmh_10min,gust_kmh_1hr,gauge_wind_kmh_10min,file,received_utc
+2027-01-01T00:00:00Z,CXTO,3.9,,,,,,,1.7,2027-01-01-0000-CXTO-AUTO-swob.xml,2027-01-01T00:51:02Z
+2027-01-01T00:00:00Z,CYHC,7.2,13.3,120.0,13.0,135.0,,,,2027-01-01-0000-CYHC-AUTO-swob.xml,2027-01-01T00:51:02Z
+2027-01-01T00:00:00Z,CYTZ,3.9,18.4,230.0,16.6,227.0,,,,2027-01-01-0000-CYTZ-AUTO-swob.xml,2027-01-01T00:51:02Z
+2027-01-01T00:00:00Z,CYVR,7.8,14.0,72.0,12.6,77.0,,,,2027-01-01-0000-CYVR-MAN-swob.xml,2027-01-01T00:51:02Z
